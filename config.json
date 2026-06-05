@@ -39,10 +39,6 @@
     {
       "pubkey": "2239f413ce7b399ad1e91e2fb4742960d73637b87a3616c4a28771cc84fb648e",
       "relay": "wss://relay.giritec.com"
-    },
-    {
-      "pubkey": "f456f0c091ebb98d0446f734b5f35c124b3ae0d0d0a6773e98a53d93e0be545e",
-      "relay": "wss://relay.goby.app"
     }
   ]
 }
