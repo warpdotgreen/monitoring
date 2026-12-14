@@ -36,7 +36,7 @@ curl -s localhost:3939/status
 | File | Role |
 | --- | --- |
 | `src/index.ts` | Loads config, calls `addConnection` for every validator, defines the Hono routes, starts the server. |
-| `src/connections.ts` | `addConnection(validator)`: WebSocket to the relay, `REQ` subscription, ping/pong keepalive, reconnect, event filtering, calls `addEvent`. `isRelayConnected(relay)` reads the in-memory `connectedRelays` map. |
+| `src/connections.ts` | `addConnection(validator)`: WebSocket to the relay, `REQ` subscription, ping/pong keepalive, reconnect, event filtering, calls `addEvent`. `isValidEvent(event, pubkey)` recomputes the NIP-01 event id (sha256 of `[0, pubkey, created_at, kind, tags, content]`), requires it to equal `event.id`, then awaits `schnorr.verify` against the configured pubkey; it returns `false` and never throws on malformed input. `isRelayConnected(relay)` reads the in-memory `connectedRelays` map. |
 | `src/events.ts` | SQLite (`events` table: `rc` PK, `created_at`, `pubkeys` JSON array). `addEvent` upserts; `isPubkeyParticipating(pubkey)` is the liveness rule. |
 | `src/types.ts` | `Validator`, `SignedEvent`, `StoredEvent`. |
 | `config.json` / `config.testnet.json` | Validator list (`pubkey` = Nostr pubkey hex, `relay` = wss URL) for mainnet / testnet. |
@@ -86,13 +86,11 @@ Env vars (all optional): `CONFIG` (default `../config.json`), `DB_PATH` (default
 
 ## Known hazards (verified; do not make them worse, fix deliberately)
 
-1. **Signature check is a no-op.** `schnorr.verify` from `noble-secp256k1@1.2.14` returns a Promise; `src/connections.ts` uses it un-awaited as `if (!schnorr.verify(...))`, which is never true, so events are accepted without signature verification. Even if awaited it would only check `sig` over the supplied `id`; the id is never recomputed from the event content.
-2. **A malformed signature can crash the process.** For a structurally invalid `sig`, that un-awaited Promise rejects; the surrounding `try/catch` cannot catch it, and Node exits on the unhandled rejection (reproduced on Node 20). A crashed monitor takes every check down.
-3. **Parse errors are swallowed.** The `catch` in the message handler is empty (logging is commented out), so a relay format change looks like "no events".
-4. **`/metrics` hides errors as `0` and outages as nothing.** The README alert `validator_status == 0` does not fire when this service is down or the scrape fails (no sample), only when it answers `0`.
-5. **`isRelayConnected` is keyed by relay URL**, so two validators sharing a relay URL share connection state. The subscription asks for `limit: 500` events per author and drops anything older than 24h.
-6. **`events.db` is never pruned.**
-7. **Heartbeat scripts ping only on height change** and ignore the ping's HTTP result; `monitor-eth.sh` treats height `0`/unparseable as failure. They report "node is advancing", not "node is synced" or "validator is signing".
+1. **Parse errors are swallowed.** The `catch` in the message handler is empty (logging is commented out), so a relay format change looks like "no events".
+2. **`/metrics` hides errors as `0` and outages as nothing.** The README alert `validator_status == 0` does not fire when this service is down or the scrape fails (no sample), only when it answers `0`.
+3. **`isRelayConnected` is keyed by relay URL**, so two validators sharing a relay URL share connection state. The subscription asks for `limit: 500` events per author and drops anything older than 24h.
+4. **`events.db` is never pruned.**
+5. **Heartbeat scripts ping only on height change** and ignore the ping's HTTP result; `monitor-eth.sh` treats height `0`/unparseable as failure. They report "node is advancing", not "node is synced" or "validator is signing".
 
 ## Conventions
 
@@ -105,6 +103,7 @@ Env vars (all optional): `CONFIG` (default `../config.json`), `DB_PATH` (default
 ## Do not
 
 - Do not change route paths, status codes, the `validator_status` metric name, or the error strings without treating it as a breaking change for external monitors and updating `README.md`.
+- Do not count an event before `await isValidEvent(...)` returns `true`, and keep that function non-throwing. Unverified events would let anyone who can write to a relay make a validator look healthy, and an unhandled rejection in the `ws.on("message")` handler crashes the process (that was the bug fixed in #8).
 - Do not loosen the liveness rule (signer threshold, 60s age, 24h cutoff, tag matching) or add fallbacks that return healthy on error. When in doubt, fail red.
 - Do not change the heartbeat scripts' interval or ping URL format without the matching change in `cli/commands/monitoring.py`.
 - Do not commit `events.db`, `dist/`, real monitoring push URLs, or a testnet config as `config.json`.

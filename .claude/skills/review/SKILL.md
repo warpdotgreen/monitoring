@@ -60,7 +60,8 @@ The failure that matters most: a validator is down and this service still says i
 
 ### B. Can this change cause false alarms or take the monitor down?
 
-- Any new un-awaited Promise or throw inside the `ws.on("message")` handler? The existing `schnorr.verify(...)` call is un-awaited: it never rejects an event, and a structurally invalid `sig` produces an unhandled rejection that exits the process. If the diff touches this, check that it is now awaited inside a `try/catch` and that a `false` result drops the event. If the diff starts actually enforcing signatures, confirm real events still verify (smoke test must still show `event:` log lines and `OK` statuses), otherwise every validator goes red.
+- Any new un-awaited Promise or throw inside the `async` `ws.on("message")` handler? An unhandled rejection there exits the process. Until #8 the un-awaited `schnorr.verify` did exactly that, and also let every event through.
+- Signature verification (`isValidEvent` in `src/connections.ts`): is every counted event still gated on `await isValidEvent(...) === true`? Does the function still recompute the NIP-01 id from `[0, pubkey, created_at, kind, tags, content]`, compare it to `event.id`, verify against the *configured* validator pubkey (not one taken from the event), and return `false` rather than throw? If the diff touches it, confirm real events still verify: the smoke test must still show `event:` log lines and `OK` statuses, and no `invalid event id or signature` lines for live relays. Otherwise every validator goes red.
 - The empty `catch` in the message handler hides parse failures. Does new parsing code rely on it to swallow errors that should be logged?
 - Startup: `require(process.env.CONFIG || "../config.json")` throws if the file is missing or malformed. Is a new required config field given a default, so existing operator-mounted configs still load?
 - Does anything new block the event loop or add a per-request cost that scales with `events.db` (which is never pruned)? `/status` already runs one identical query per validator.
@@ -103,7 +104,7 @@ Applies when `monitor-chia.sh` or `monitor-eth.sh` change.
 ### H. Dependencies
 
 - `sqlite3` is a native module: a version bump or a Node base-image change must still build for `linux/amd64` and `linux/arm64` (CI builds arm64 under QEMU).
-- `noble-secp256k1` is pinned to the 1.x API where `schnorr.verify` is async. A major bump changes the API.
+- `noble-secp256k1` is pinned to the 1.x API where `schnorr.verify` is async; `isValidEvent` awaits it. A major bump changes the API (and whether it's sync), so re-check `isValidEvent` and its non-throwing contract.
 - `hono` / `@hono/node-server` / `ws` bumps: re-run the smoke test; check the `c.body(null, 204)` and `c.json(..., 500)` responses still behave.
 - Is `package-lock.json` updated consistently with `package.json` (`npm ci` must succeed)? The Dockerfile uses `npm install`, so a stale lockfile will not fail CI.
 
