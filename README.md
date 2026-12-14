@@ -15,7 +15,7 @@ cd monitoring
 # (for testnet) cp config.testnet.json config.json
 
 docker build . -t monitoring
-touch events.db
+touch events.db  # must exist before mounting, or Docker creates a directory
 docker run -it \
   -e "AGENT=your agent here" \
   -e "HOST=0.0.0.0" \
@@ -25,10 +25,14 @@ docker run -it \
   monitoring
 ```
 
+The image doesn't include a config file: `/app/config.json` must be mounted as above, or the service exits at startup. Mount `events.db` too, or history is lost on every restart.
+
 ### Build from source
 
+Use Node 20 (see `.nvmrc`). `npm ci` fails on Node 26 because `sqlite3` has no prebuilt binary there. The Docker image uses Node 18.
+
 1. Clone the repository: `git clone https://github.com/warpdotgreen/monitoring.git -b main; cd monitoring`
-2. Install dependencies: `npm install`
+2. Install dependencies: `npm ci`
 3. Build: `npm run build`
 4. Run server: `npm start`
 
@@ -40,13 +44,29 @@ For each commit on `main`, a Docker container is automatically built by GitHub A
 ghcr.io/warpdotgreen/monitoring:main
 ```
 
+### Configuration
+
+All environment variables are optional.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `CONFIG` | `../config.json` | Validator list. Loaded with `require()`, so a relative path resolves relative to `dist/`, not the working directory. Use an absolute path to be safe. `config.json` is mainnet; `config.testnet.json` is testnet. |
+| `DB_PATH` | `./events.db` | SQLite file, relative to the working directory. |
+| `PORT` | `3030` | |
+| `HOST` | `localhost` | Set `0.0.0.0` in a container. |
+| `AGENT` | `validator monitoring` | WebSocket `User-Agent` sent to relays. |
+
 ## Example
 
 The status page on [warp-validators.bufflehead.org](https://warp-validators.bufflehead.org) is based on this tool (using a [BetterStack](http://betterstack.com) frontend).
 
 ### Query Validator Status
 
-Query the status of a validator by sending a GET request to `/check/{validators_nostr_pubkey}`. The response will be either `204` on success, or `500` on failure with a JSON containing the error.
+Query the status of a validator by sending a GET request to `/check/{validators_nostr_pubkey}`. The response will be either `204` on success, or `500` on failure with a JSON containing the error. An unknown pubkey returns `400`.
+
+### Query All Validators
+
+`GET /status` returns `200` with a JSON object mapping each configured pubkey to `"OK"`, `"Relay is not connected"`, or `"Pubkey does not participate in signing"`.
 
 ## Prometheus / Alertmanager
 
@@ -82,7 +102,18 @@ To create an alert when your validator is down, add the following to your `/etc/
     annotations:
       summary: "Validator is down"
       description: "The Nostr server is unreachable or the validator is no longer signing messages."
+
+  - alert: ValidatorStatusMissing
+    expr: absent(validator_status) or up{job="validator_outside_status"} == 0
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Validator status unavailable"
+      description: "The monitoring endpoint can't be scraped, so ValidatorDown can't fire."
 ```
+
+`ValidatorDown` only fires when the endpoint answers `0`. If the monitoring service is down or unreachable there is no sample at all, so it stays silent. `ValidatorStatusMissing` covers that case. Note that `/metrics/{pubkey}` also returns `0` (not an error) for a pubkey that isn't in the config, so double-check the pubkey in your scrape path.
 
 Lastly, make sure to restart your services so the new rules are in effect:
 
