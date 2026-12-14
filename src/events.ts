@@ -43,7 +43,7 @@ export async function addEvent(event: SignedEvent) {
 }
 
 // checks if pubkey has signed the most recent event
-// (recent event must be at least 60 seconds old and have at least 3 signers)
+// (recent event must be at least 60 seconds old and have at least 4 signers)
 export function isPubkeyParticipating(pubkey: string): Promise<boolean> {
   return new Promise((resolve, reject) => {
     db.get(
