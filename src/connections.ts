@@ -2,8 +2,31 @@ import WebSocket from "ws";
 import { addEvent } from "./events";
 import { Validator } from "./types";
 import { schnorr } from "noble-secp256k1";
+import { createHash } from "crypto";
 
 const connectedRelays: { [key: string]: boolean } = {};
+
+// NIP-01: the event id is the sha256 of the serialized event, and the
+// signature is a schnorr signature over that id by the event's pubkey.
+// Returns false (never throws) for anything malformed.
+export async function isValidEvent(event: any, pubkey: string): Promise<boolean> {
+  try {
+    const serialized = JSON.stringify([
+      0,
+      event.pubkey,
+      event.created_at,
+      event.kind,
+      event.tags,
+      event.content,
+    ]);
+    const id = createHash("sha256").update(serialized).digest("hex");
+    if (id !== event.id) return false;
+
+    return await schnorr.verify(event.sig, id, pubkey);
+  } catch {
+    return false;
+  }
+}
 
 export function addConnection(validator: Validator) {
   let pingInterval: NodeJS.Timeout;
@@ -54,7 +77,7 @@ export function addConnection(validator: Validator) {
     }, 10000);
   });
 
-  ws.on("message", function message(data) {
+  ws.on("message", async function message(data) {
     try {
       const event = JSON.parse(data.toString());
 
@@ -64,8 +87,8 @@ export function addConnection(validator: Validator) {
       // ignore old events (older than 24h)
       if (event[2].created_at < Date.now() / 1000 - 3600 * 24) return;
 
-      if (!schnorr.verify(event[2].sig, event[2].id, validator.pubkey)) {
-        log("invalid signature");
+      if (!(await isValidEvent(event[2], validator.pubkey))) {
+        log("invalid event id or signature");
         return;
       }
 
