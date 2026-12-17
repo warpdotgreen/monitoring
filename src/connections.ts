@@ -105,7 +105,7 @@ export function addConnection(validator: Validator) {
         });
       }
     } catch (err) {
-      // log("could not parse message: " + data.toString());
+      log("could not process message: " + (err instanceof Error ? err.message : String(err)));
     }
   });
 

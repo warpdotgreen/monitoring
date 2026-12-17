@@ -15,7 +15,7 @@ It does not follow either blockchain, holds no keys, and signs nothing. It only 
 
 | Purpose | Command | Notes |
 | --- | --- | --- |
-| Install | `npm ci` | Works on Node 20.19. **Fails on Node 26** (`sqlite3@5.1.7` has no prebuilt binary and `node-gyp` rebuild fails). The Docker image uses `node:18`. Use Node 18/20 locally. |
+| Install | `npm ci` | Works on Node 20.19. **Fails on Node 26** (`sqlite3@5.1.7` has no prebuilt binary and `node-gyp` rebuild fails). The Docker image uses `node:18`. Use Node 20 locally (`.nvmrc`); PR CI uses the same. |
 | Build | `npm run build` | `tsc` -> `dist/`. This is the only static check. |
 | Run | `npm start` | `node dist/index.js`. Connects to the real relays in `config.json` (read-only subscriptions) and listens on `localhost:3030`. |
 | Test | none | There is no test script, test framework, or test file. |
@@ -51,13 +51,13 @@ curl -s localhost:3939/status
 | `GET /metrics/:pubkey` | Always `200`, Prometheus text with a single gauge `validator_status` (`1`/`0`). An **unknown pubkey returns `0`**, not an error. |
 | `GET /status` | Always `200`, JSON map `pubkey -> "OK" | "Relay is not connected" | "Pubkey does not participate in signing"`. |
 
-The README documents `/check` and `/metrics` plus the alert rule `validator_status == 0`; `/status` is undocumented there.
+The README documents all three routes, the env vars, and two alert rules: `validator_status == 0`, and `absent(validator_status)` / `up == 0` for when the service itself can't be scraped. Keep it in sync with any route or env change.
 
 ### Liveness rule (`isPubkeyParticipating` in `src/events.ts`)
 
 A validator is "participating" iff its pubkey is in the `pubkeys` list of the **single newest** row that is at least 60 seconds old **and** has at least 4 signers. Consequences:
 
-- The `60` (propagation grace) and `4` (minimum signers) are hardcoded in the SQL. The comment above the function still says "3 signers"; the code says 4.
+- The `60` (propagation grace) and `4` (minimum signers) are hardcoded in the SQL. Keep the comment above the function in sync if you change them.
 - No qualifying row (fresh/empty DB and fewer than 4 validators signed anything in the last 24h) -> everyone is reported as not participating.
 - The verdict only changes when a new bridge message gets 4+ signatures. With no bridge traffic, the last verdict stands indefinitely (a validator that died after the last message still shows OK as long as its relay is up; one that missed the last message stays red until the next).
 - `created_at` is taken from the Nostr event (validator-supplied clock); on conflict the earliest value is kept.
@@ -81,12 +81,12 @@ Env vars (all optional): `CONFIG` (default `../config.json`), `DB_PATH` (default
 ## Deploy / CI
 
 - `.github/workflows/build.yml` runs **only on push to `main` and on release creation**. It builds a multi-arch (`linux/amd64,linux/arm64`) image and pushes `ghcr.io/warpdotgreen/monitoring` with tags: branch name (`main`), `sha-<short>`, and the version for `v*` tags.
-- **Pull requests get no CI at all** — no build, no typecheck. Run `npm run build` yourself before pushing.
+- `.github/workflows/pr-check.yml` runs on every pull request: `npm ci`, `npm run build` (the only type check), and a config check that both config files have 64-hex pubkeys, `wss://` relays, and no duplicate pubkeys or relays. There are still no tests.
 - Merging to `main` immediately republishes `:main`, which operators pull. There is no staging step. Hosting of the public instance is not defined in this repo.
 
 ## Known hazards (verified; do not make them worse, fix deliberately)
 
-1. **Parse errors are swallowed.** The `catch` in the message handler is empty (logging is commented out), so a relay format change looks like "no events".
+1. **Unrecognised events are dropped silently.** Processing errors in the message handler are now logged (`could not process message: ...`), but a well-formed event whose tags don't match the positional `r`/`c` check is simply ignored, so a tag-format change in `cli` still looks like "no events".
 2. **`/metrics` hides errors as `0` and outages as nothing.** The README alert `validator_status == 0` does not fire when this service is down or the scrape fails (no sample), only when it answers `0`.
 3. **`isRelayConnected` is keyed by relay URL**, so two validators sharing a relay URL share connection state. The subscription asks for `limit: 500` events per author and drops anything older than 24h.
 4. **`events.db` is never pruned.**

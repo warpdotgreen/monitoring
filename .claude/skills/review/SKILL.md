@@ -5,7 +5,7 @@ description: Review the current branch of the warp.green validator monitoring re
 
 # /review — warpdotgreen/monitoring
 
-Review the current branch's changes against `main`. This repo has no tests and no CI on pull requests, and merging to `main` immediately republishes the `ghcr.io/warpdotgreen/monitoring:main` image that operators run, so this review is the only gate. Read `AGENTS.md` first; it describes the liveness rule, the API contract, and the known hazards this checklist refers to.
+Review the current branch's changes against `main`. This repo has no tests, PR CI only builds and checks the config files (`pr-check.yml`), and merging to `main` immediately republishes the `ghcr.io/warpdotgreen/monitoring:main` image that operators run, so this review is the only gate. Read `AGENTS.md` first; it describes the liveness rule, the API contract, and the known hazards this checklist refers to.
 
 ## 1. Get the diff
 
@@ -62,7 +62,7 @@ The failure that matters most: a validator is down and this service still says i
 
 - Any new un-awaited Promise or throw inside the `async` `ws.on("message")` handler? An unhandled rejection there exits the process. Until #8 the un-awaited `schnorr.verify` did exactly that, and also let every event through.
 - Signature verification (`isValidEvent` in `src/connections.ts`): is every counted event still gated on `await isValidEvent(...) === true`? Does the function still recompute the NIP-01 id from `[0, pubkey, created_at, kind, tags, content]`, compare it to `event.id`, verify against the *configured* validator pubkey (not one taken from the event), and return `false` rather than throw? If the diff touches it, confirm real events still verify: the smoke test must still show `event:` log lines and `OK` statuses, and no `invalid event id or signature` lines for live relays. Otherwise every validator goes red.
-- The empty `catch` in the message handler hides parse failures. Does new parsing code rely on it to swallow errors that should be logged?
+- The `catch` in the message handler logs `could not process message: <error>` per relay. Does new code make that path fire on normal traffic (log spam), or log raw message contents or anything secret?
 - Startup: `require(process.env.CONFIG || "../config.json")` throws if the file is missing or malformed. Is a new required config field given a default, so existing operator-mounted configs still load?
 - Does anything new block the event loop or add a per-request cost that scales with `events.db` (which is never pruned)? `/status` already runs one identical query per validator.
 
@@ -81,7 +81,7 @@ External monitors depend on: `/check/:pubkey` -> `204` / `500` + `{"error"}` / `
 
 ### E. Mainnet vs testnet config
 
-- `config.json` is mainnet, `config.testnet.json` is testnet. For each added/removed/edited entry: is it in the right file, is `pubkey` 64 lowercase hex chars with no `0x`, is `relay` a `wss://` URL, are there duplicate pubkeys or duplicate relay URLs (`isRelayConnected` is keyed by relay URL, so duplicates share state)? Is the JSON valid (`node -e 'require("./config.json")'`)?
+- `config.json` is mainnet, `config.testnet.json` is testnet. For each added/removed/edited entry: is it in the right file, is `pubkey` 64 lowercase hex chars with no `0x`, is `relay` a `wss://` URL, are there duplicate pubkeys or duplicate relay URLs (`isRelayConnected` is keyed by relay URL, so duplicates share state)? PR CI checks the JSON, pubkey/relay format and duplicates, but not which network an entry belongs to.
 - Removing a validator stops monitoring it: `/check` turns into `400` and `/metrics` into `0` for that pubkey. Is the removal intentional and stated in the PR?
 - The signer threshold (`4` in `src/events.ts`) is not derived from the config. If the validator count changes materially, ask whether the threshold should too.
 - If env var names or defaults changed (`CONFIG`, `DB_PATH`, `PORT`, `HOST`, `AGENT`), existing deployments break silently; README and AGENTS.md must be updated. Remember `CONFIG` resolves relative to `dist/`.
@@ -110,7 +110,7 @@ Applies when `monitor-chia.sh` or `monitor-eth.sh` change.
 
 ### I. Deploy / CI impact
 
-- `.github/workflows/build.yml` runs only on push to `main` and on release. Nothing runs on the PR. After merge, `:main` is republished and operators pick it up. Would this change break an existing deployment that mounts `/app/config.json` and `/app/events.db` and sets `HOST=0.0.0.0`?
+- `.github/workflows/pr-check.yml` runs on PRs (`npm ci`, `npm run build`, config check). Did it pass? `build.yml` runs only on push to `main` and on release. After merge, `:main` is republished and operators pick it up. Would this change break an existing deployment that mounts `/app/config.json` and `/app/events.db` and sets `HOST=0.0.0.0`?
 - `Dockerfile` copies only `package*.json`, `tsconfig.json`, and `src/`. A new runtime file outside `src/` (or a new top-level import of one) will be missing from the image.
 - Workflow edits: are `permissions` still minimal (`contents: read`, `packages: write`), is `platforms` still both architectures, are tags unchanged (`:main`, `sha-*`, version)? Any new third-party action or `pull_request_target` trigger is high severity.
 

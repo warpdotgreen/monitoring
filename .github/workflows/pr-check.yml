@@ -1,0 +1,44 @@
+name: PR Check
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Validate configs
+        run: |
+          for f in config.json config.testnet.json; do
+            node -e '
+              const c = require("./" + process.argv[1]);
+              const v = c.validators;
+              if (!Array.isArray(v) || v.length === 0) throw new Error("no validators");
+              const keys = new Set(), relays = new Set();
+              for (const { pubkey, relay } of v) {
+                if (!/^[0-9a-f]{64}$/.test(pubkey)) throw new Error("bad pubkey " + pubkey);
+                if (!/^wss:\/\//.test(relay)) throw new Error("bad relay " + relay);
+                if (keys.has(pubkey) || relays.has(relay)) throw new Error("duplicate " + pubkey + " " + relay);
+                keys.add(pubkey); relays.add(relay);
+              }
+              console.log(process.argv[1] + ": " + v.length + " validators OK");
+            ' "$f"
+          done
